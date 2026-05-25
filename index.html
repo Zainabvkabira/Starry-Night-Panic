@@ -63,7 +63,7 @@ const BALL_PALETTES = {
   1:{ a:'#f5e642', b:'#ffb347', c:'#ffe082', glow:'rgba(245,230,66,0.7)'   },
 };
 
-const GRAVITY = 0.38;
+const GRAVITY = 0.75;
 function ballCfg(size) {
   const s = Math.min(W,H), playH = FLOOR-HUD_H;
   const base = {
@@ -102,6 +102,7 @@ let leaderboardData = [];
 let leaderboardLoading = false;
 let leaderboardError = '';
 let playerRank = -1; // rank of this run (-1 = not in top 10)
+let toastTimer = 0;   // frames remaining for controls toast (60fps → 180 = 3s)
 
 // ─────────────────────────────────────────────────────────────────────────────
 // SUPABASE API
@@ -109,22 +110,36 @@ let playerRank = -1; // rank of this run (-1 = not in top 10)
 const apiConfigured = () =>
   SUPABASE_URL !== 'YOUR_SUPABASE_URL' && SUPABASE_ANON !== 'YOUR_SUPABASE_ANON_KEY';
 
+const FAKE_LEADERBOARD = [
+  { name:'VincentV',    time_ms: 18340, score:2400, created_at:'2026-05-20T10:12:00Z' },
+  { name:'Stargazer',   time_ms: 21900, score:2200, created_at:'2026-05-21T14:33:00Z' },
+  { name:'IrisHunter',  time_ms: 25600, score:2000, created_at:'2026-05-19T09:05:00Z' },
+  { name:'NightOwl',    time_ms: 29100, score:1800, created_at:'2026-05-22T20:47:00Z' },
+  { name:'BrushStroke', time_ms: 33800, score:1600, created_at:'2026-05-18T16:22:00Z' },
+  { name:'Wheatfield',  time_ms: 38500, score:1400, created_at:'2026-05-23T11:55:00Z' },
+  { name:'PaletteKnife',time_ms: 44200, score:1200, created_at:'2026-05-17T08:30:00Z' },
+  { name:'CypressTree', time_ms: 51700, score:1000, created_at:'2026-05-16T19:14:00Z' },
+  { name:'MoonHalo',    time_ms: 59300, score: 800, created_at:'2026-05-15T13:40:00Z' },
+  { name:'EarBandage',  time_ms: 68900, score: 600, created_at:'2026-05-14T07:28:00Z' },
+];
+
 async function fetchLeaderboard() {
-  if(!apiConfigured()) return [];
+  if(!apiConfigured()) return FAKE_LEADERBOARD;
   try {
     const res = await fetch(
       `${SUPABASE_URL}/rest/v1/${TABLE}?select=name,time_ms,score,created_at&order=time_ms.asc&limit=10`,
-      { headers:{ apikey: SUPABASE_ANON, Authorization: `Bearer ${SUPABASE_ANON}` } }
+      { headers:{ apikey: SUPABASE_ANON, Authorization: `Bearer ${SUPABASE_ANON}` }, mode:'cors' }
     );
     if(!res.ok){
       const body = await res.text();
       console.error('Leaderboard HTTP error:', res.status, body);
-      return [];
+      return FAKE_LEADERBOARD;
     }
-    return await res.json();
+    const rows = await res.json();
+    return rows.length > 0 ? rows : FAKE_LEADERBOARD;
   } catch(e) {
     console.error('Leaderboard fetch error:', e.message);
-    return [];
+    return FAKE_LEADERBOARD;
   }
 }
 
@@ -135,6 +150,7 @@ async function submitScore(name, time_ms, score) {
       `${SUPABASE_URL}/rest/v1/${TABLE}`,
       {
         method:'POST',
+        mode:'cors',
         headers:{
           apikey: SUPABASE_ANON, Authorization: `Bearer ${SUPABASE_ANON}`,
           'Content-Type':'application/json', Prefer:'return=minimal'
@@ -153,6 +169,7 @@ async function submitScore(name, time_ms, score) {
 // BACKGROUND BUILD
 // ─────────────────────────────────────────────────────────────────────────────
 function buildBackground() {
+  if(!W || !H) return;
   bgCanvas = document.createElement('canvas');
   bgCanvas.width=W; bgCanvas.height=H;
   const bc = bgCanvas.getContext('2d');
@@ -370,7 +387,11 @@ canvas.addEventListener('mousemove', e=>{
       if(btn.hover) anyHover=true;
     }
   }
-  canvas.style.cursor=anyHover?'pointer':'none';
+  if(state==='playing'){
+    canvas.style.cursor=anyHover?'pointer':'none';
+  } else {
+    canvas.style.cursor=anyHover?'pointer':'default';
+  }
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -387,6 +408,7 @@ function startGame(){
   score=0; lives=3; particles=[]; timerMs=0; timerRunning=false;
   balls=spawnBalls(); resetPlayer();
   state='playing'; overlayTarget=0; overlayContent=null;
+  toastTimer=180;
   canvas.style.cursor='none';
   if(frameId) cancelAnimationFrame(frameId);
   loop();
@@ -515,19 +537,16 @@ function drawOverlay(){
   // ── HOME — two stacked buttons, width driven by longest label ────────────
   if(oc.type==='home'){
     // Measure the wider label so both buttons are identical width
-    const btnFs=Math.round(cw*0.072);
+    const btnFs=Math.round(cw*0.052);
     ctx.font=`${btnFs}px 'Press Start 2P'`;
-    const labelPad=cw*0.14;
+    const labelPad=cw*0.10;
     const bw=Math.min(cw*0.85, ctx.measureText('LEADERBOARD').width + labelPad);
     const bh=Math.round(ch*0.13), gap=Math.round(ch*0.04);
     oc.btn.push(makeBtn(midX, ty,        bw, bh, 'PLAY',        ()=>showOverlay('name')));
     oc.btn.push(makeBtn(midX, ty+bh+gap, bw, bh, 'LEADERBOARD', showLeaderboard));
 
-    // Controls hint at bottom
-    ctx.fillStyle='rgba(200,185,100,0.5)';
-    ctx.font=`${Math.round(cw*0.02)}px 'Press Start 2P'`;
-    ctx.textAlign='center'; ctx.textBaseline='bottom';
-    ctx.fillText('← →  MOVE    ↑  JUMP    SPACE  SHOOT', midX, oy+ch-18);
+    // Controls hint at bottom — drawn as key chips
+    drawControlsHint(midX, oy+ch-14, cw, true);
 
   // ── NAME ENTRY ───────────────────────────────────────────────────────────
   } else if(oc.type==='name'){
@@ -592,9 +611,9 @@ function drawOverlay(){
       ctx.fillStyle=C.muted; ctx.font=`300 ${Math.round(cw*0.034)}px 'DM Sans'`;
       ctx.fillText('saving score…',midX,ty); ty+=Math.round(cw*0.034)*2.4;
     } else { ty+=Math.round(cw*0.034)*1.2; }
-    const bw=cw*0.44, bh=ch*0.12;
-    oc.btn.push(makeBtn(midX-bw/2-6, ty, bw, bh, 'LEADERBOARD', showLeaderboard));
-    oc.btn.push(makeBtn(midX+6,       ty, bw, bh, 'PLAY AGAIN',  ()=>showOverlay('home')));
+    const bw=cw*0.6, bh=ch*0.11, gap=Math.round(ch*0.03);
+    oc.btn.push(makeBtn(midX, ty,        bw, bh, 'LEADERBOARD', showLeaderboard));
+    oc.btn.push(makeBtn(midX, ty+bh+gap, bw, bh, 'PLAY AGAIN',  ()=>showOverlay('home')));
 
   // ── GAME OVER ─────────────────────────────────────────────────────────────
   } else if(oc.type==='gameover'){
@@ -625,7 +644,7 @@ function makeBtn(x,y,w,h,label,action){
   if(hov){ctx.shadowColor=C.star;ctx.shadowBlur=12;}
   rrC(bx,y,w,h,8); ctx.stroke(); ctx.shadowBlur=0;
   ctx.fillStyle=hov?C.star:C.text;
-  ctx.font=`${Math.round(w*0.1)}px 'Press Start 2P'`;
+  ctx.font=`${Math.round(w*0.075)}px 'Press Start 2P'`;
   ctx.textAlign='center'; ctx.textBaseline='middle';
   ctx.fillText(label,bx+w/2,y+h/2);
   return btn;
@@ -695,7 +714,7 @@ function drawLeaderboardOverlay(oc){
   const tableH      = tableBottom - tableTop;
   const rowCount    = leaderboardData.length;           // up to 10
   const headerH     = Math.round(tableH * 0.11);
-  const rowH        = Math.floor((tableH - headerH - 6) / rowCount);
+  const rowH        = Math.min(36, Math.floor((tableH - headerH - 6) / rowCount));
 
   const colRank = ox + cw*0.06;
   const colName = ox + cw*0.17;
@@ -703,7 +722,7 @@ function drawLeaderboardOverlay(oc){
   const colDate = ox + cw*0.88;
 
   // Header labels
-  const hfs=Math.max(8, Math.round(headerH*0.42));
+  const hfs=Math.min(13, Math.max(8, Math.round(headerH*0.42)));
   ctx.font=`${hfs}px 'Press Start 2P'`;
   ctx.fillStyle='rgba(245,230,66,0.45)';
   ctx.textAlign='left';   ctx.textBaseline='middle';
@@ -741,7 +760,7 @@ function drawLeaderboardOverlay(oc){
     }
 
     const rankCol=i===0?'#f5e642':i===1?'#d0d0d0':i===2?'#cd7f32':C.text;
-    const rfs=Math.max(7, Math.round(rowH*0.38));
+    const rfs=Math.min(13, Math.max(7, Math.round(rowH*0.38)));
     ctx.font=`${rfs}px 'Press Start 2P'`;
     ctx.textBaseline='middle';
 
@@ -761,6 +780,133 @@ function drawLeaderboardOverlay(oc){
     ctx.font=`300 ${Math.round(rfs*0.88)}px 'DM Sans'`;
     ctx.fillText(`${d.getMonth()+1}/${d.getDate()}`, colDate, rowMid);
   }
+
+  ctx.restore();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CONTROLS HINT + TOAST
+// ─────────────────────────────────────────────────────────────────────────────
+function drawKey(ctx, x, y, w, h, label, alpha){
+  ctx.save();
+  ctx.globalAlpha *= alpha;
+  const r = 5;
+  ctx.fillStyle='rgba(245,230,66,0.13)';
+  rrC(x-w/2, y-h/2, w, h, r); ctx.fill();
+  ctx.strokeStyle='rgba(245,230,66,0.7)'; ctx.lineWidth=2;
+  rrC(x-w/2, y-h/2, w, h, r); ctx.stroke();
+  // bold centered label — scale font to fill key
+  const isArrow = ['←','→','↑'].includes(label);
+  const fSize = isArrow ? Math.round(h * 0.62) : Math.round(h * 0.38);
+  ctx.font = isArrow
+    ? `900 ${fSize}px Arial`
+    : `${fSize}px 'Press Start 2P'`;
+  ctx.fillStyle='#f5e642';
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText(label, x, y + (isArrow ? 1 : 0));
+  ctx.restore();
+}
+
+// Modal controls hint: ← → MOVE   SPACE SHOOT (no jump)
+function drawControlsHint(cx, baseY, cw, anchored){
+  const kh = Math.round(cw * 0.058);
+  const gap = Math.round(cw * 0.016);
+  const labelFs = Math.round(kh * 0.33);
+  const arrowW = kh * 1.1;
+  const spaceW = kh * 3.0;
+
+  const moveGrpW = arrowW*2 + gap;
+  const shootGrpW = spaceW;
+
+  ctx.font = `300 ${labelFs}px 'DM Sans'`;
+  const moveLblW  = ctx.measureText('MOVE').width;
+  const shootLblW = ctx.measureText('SHOOT').width;
+
+  const totalW = Math.max(moveGrpW, moveLblW) + gap*4 + Math.max(shootGrpW, shootLblW);
+  const y = anchored ? baseY - kh*0.5 - 10 : baseY;
+  let x = cx - totalW/2;
+  const alpha = anchored ? 1 : Math.min(1, toastTimer / 30);
+
+  ctx.save();
+  ctx.globalAlpha *= alpha;
+
+  // ← → MOVE
+  const moveCx = x + Math.max(moveGrpW, moveLblW)/2;
+  drawKey(ctx, moveCx - arrowW/2 - gap/2, y, arrowW, kh, '←', 1);
+  drawKey(ctx, moveCx + arrowW/2 + gap/2, y, arrowW, kh, '→', 1);
+  ctx.font = `300 ${labelFs}px 'DM Sans'`;
+  ctx.fillStyle='rgba(200,185,100,0.7)'; ctx.textAlign='center'; ctx.textBaseline='top';
+  ctx.fillText('MOVE', moveCx, y + kh/2 + 5);
+  x += Math.max(moveGrpW, moveLblW) + gap*4;
+
+  // SPACE SHOOT
+  const shootCx = x + Math.max(shootGrpW, shootLblW)/2;
+  drawKey(ctx, shootCx, y, spaceW, kh, 'SPACE', 1);
+  ctx.font = `300 ${labelFs}px 'DM Sans'`;
+  ctx.fillStyle='rgba(200,185,100,0.7)'; ctx.textAlign='center'; ctx.textBaseline='top';
+  ctx.fillText('SHOOT', shootCx, y + kh/2 + 5);
+
+  ctx.restore();
+}
+
+// Toast: "use ← → to move  SPACE to shoot"
+function drawToast(){
+  if(toastTimer<=0 || state!=='playing') return;
+  toastTimer--;
+  const alpha = Math.min(1, toastTimer/30);
+  const kh = Math.round(H * 0.038);
+  const gap = Math.round(W * 0.008);
+  const arrowW = kh * 1.1;
+  const spaceW = kh * 2.8;
+  const textFs = Math.round(kh * 0.46);
+
+  // measure full row width
+  ctx.font = `300 ${textFs}px 'DM Sans'`;
+  const useW   = ctx.measureText('use').width;
+  const toW    = ctx.measureText('to move').width;
+  const andW   = ctx.measureText('and').width;
+  const to2W   = ctx.measureText('to shoot').width;
+  const rowW   = useW + gap + arrowW + gap + arrowW + gap + toW
+               + gap*2 + andW + gap + spaceW + gap + to2W;
+
+  const toastH = kh + Math.round(H*0.042);
+  const toastW = Math.min(rowW + gap*6, W*0.9);
+  const toastX = W/2 - toastW/2;
+  const toastY = HUD_H + Math.round(H*0.022);
+
+  ctx.save();
+  ctx.globalAlpha = alpha * 0.93;
+  ctx.fillStyle='rgba(6,10,45,0.90)';
+  rrC(toastX, toastY, toastW, toastH, 10); ctx.fill();
+  ctx.strokeStyle='rgba(245,230,66,0.35)'; ctx.lineWidth=1.2;
+  rrC(toastX, toastY, toastW, toastH, 10); ctx.stroke();
+  ctx.globalAlpha = alpha;
+
+  const midY = toastY + toastH/2;
+  let cx = W/2 - rowW/2;
+
+  ctx.font = `300 ${textFs}px 'DM Sans'`;
+  ctx.fillStyle='rgba(200,185,100,0.85)';
+  ctx.textAlign='left'; ctx.textBaseline='middle';
+
+  // "use"
+  ctx.fillText('use', cx, midY); cx += useW + gap;
+  // ← key
+  drawKey(ctx, cx + arrowW/2, midY, arrowW, kh, '←', 1); cx += arrowW + gap;
+  // → key
+  drawKey(ctx, cx + arrowW/2, midY, arrowW, kh, '→', 1); cx += arrowW + gap;
+  // "to move"
+  ctx.font = `300 ${textFs}px 'DM Sans'`;
+  ctx.fillStyle='rgba(200,185,100,0.85)';
+  ctx.fillText('to move', cx, midY); cx += toW + gap*2;
+  // "and"
+  ctx.fillText('and', cx, midY); cx += andW + gap;
+  // SPACE key
+  drawKey(ctx, cx + spaceW/2, midY, spaceW, kh, 'SPACE', 1); cx += spaceW + gap;
+  // "to shoot"
+  ctx.font = `300 ${textFs}px 'DM Sans'`;
+  ctx.fillStyle='rgba(200,185,100,0.85)';
+  ctx.fillText('to shoot', cx, midY);
 
   ctx.restore();
 }
@@ -901,9 +1047,9 @@ function updateBalls(){
 function draw(){
   ctx.globalAlpha=1; ctx.globalCompositeOperation='source-over'; ctx.shadowBlur=0;
   ctx.save(); ctx.translate(screenShake.x,screenShake.y);
-  if(bgCanvas) ctx.drawImage(bgCanvas,0,0);
+  if(bgCanvas && bgCanvas.width > 0 && bgCanvas.height > 0) ctx.drawImage(bgCanvas,0,0);
   else{ctx.fillStyle='#0a0e2a';ctx.fillRect(0,0,W,H);}
-  if(grainCanvas){
+  if(grainCanvas && grainCanvas.width > 0 && grainCanvas.height > 0){
     ctx.save();
     ctx.globalCompositeOperation='overlay'; ctx.globalAlpha=0.18;
     const pat=ctx.createPattern(grainCanvas,'repeat'); ctx.fillStyle=pat; ctx.fillRect(0,0,W,H);
@@ -921,7 +1067,7 @@ function draw(){
   drawBalls(); drawArrow(); drawPlayer();
   ctx.restore();
   ctx.globalAlpha=1; ctx.globalCompositeOperation='source-over'; ctx.shadowBlur=0;
-  drawHUD(); drawOverlay();
+  drawHUD(); drawToast(); drawOverlay();
 }
 
 function drawBalls(){
@@ -1047,7 +1193,14 @@ function rrC(x,y,w,h,r){
 // ─────────────────────────────────────────────────────────────────────────────
 // LOOP + BOOT
 // ─────────────────────────────────────────────────────────────────────────────
-function loop(){update();draw();frameId=requestAnimationFrame(loop);}
+let _lastTick=0;
+const TICK_MS=1000/60;
+function loop(ts=0){
+  frameId=requestAnimationFrame(loop);
+  if(ts-_lastTick<TICK_MS-1) return;
+  _lastTick=ts;
+  update();draw();
+}
 
 buildBackground();
 showOverlay('home');
