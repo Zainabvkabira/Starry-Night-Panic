@@ -3,30 +3,16 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Bubble Trouble Revive</title>
+<title>Starry Night Panic</title>
 <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=DM+Sans:wght@300;400;500&display=swap" rel="stylesheet">
 <style>
   * { margin:0; padding:0; box-sizing:border-box; }
   html,body { width:100%; height:100%; overflow:hidden; background:#0a0a2e; user-select:none; }
-  canvas { display:block; width:100vw; height:100vh; }
-  #nameInput {
-    position:fixed; left:50%; top:50%;
-    transform:translate(-50%,calc(-50% + 60px));
-    background:rgba(6,10,45,0.0);
-    border:none; border-bottom:2px solid rgba(245,230,66,0.7);
-    color:#fdf6e3; font-family:'Press Start 2P',monospace;
-    font-size:clamp(10px,2vw,18px); text-align:center;
-    width:min(280px,60vw); padding:8px 4px;
-    outline:none; caret-color:#f5e642;
-    display:none; z-index:10;
-    letter-spacing:0.05em;
-  }
-  #nameInput::placeholder { color:rgba(245,230,66,0.35); }
+  canvas { display:block; width:100vw; height:100vh; cursor:none; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
-<input id="nameInput" maxlength="16" placeholder="YOUR NAME" spellcheck="false" autocomplete="off">
 <script>
 // ─────────────────────────────────────────────────────────────────────────────
 // SUPABASE CONFIG — paste your values here after setup
@@ -40,7 +26,6 @@ const TABLE = 'leaderboard';
 // ─────────────────────────────────────────────────────────────────────────────
 const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d');
-const nameInput = document.getElementById('nameInput');
 
 let W, H, FLOOR, WALL_L, WALL_R, HUD_H;
 let bgCanvas = null, grainCanvas = null;
@@ -105,8 +90,12 @@ let overlayAlpha=0, overlayTarget=0, overlayContent=null;
 // Timer (ms from first ball spawn to last ball eliminated)
 let timerStart=0, timerMs=0, timerRunning=false;
 
-// Player name
+// Player name — typed directly into canvas overlay
 let playerName = '';
+let nameTyped = '';       // what the user is currently typing
+let nameError = false;    // flashes red if they hit START with empty name
+let nameCursorOn = true;  // blinking caret
+let nameCursorTick = 0;
 
 // Leaderboard data (fetched from Supabase)
 let leaderboardData = [];
@@ -127,15 +116,22 @@ async function fetchLeaderboard() {
       `${SUPABASE_URL}/rest/v1/${TABLE}?select=name,time_ms,score,created_at&order=time_ms.asc&limit=10`,
       { headers:{ apikey: SUPABASE_ANON, Authorization: `Bearer ${SUPABASE_ANON}` } }
     );
-    if(!res.ok) throw new Error(res.status);
+    if(!res.ok){
+      const body = await res.text();
+      console.error('Leaderboard HTTP error:', res.status, body);
+      return [];
+    }
     return await res.json();
-  } catch(e) { console.error('Leaderboard fetch error:', e); return []; }
+  } catch(e) {
+    console.error('Leaderboard fetch error:', e.message);
+    return [];
+  }
 }
 
 async function submitScore(name, time_ms, score) {
   if(!apiConfigured()) return;
   try {
-    await fetch(
+    const res = await fetch(
       `${SUPABASE_URL}/rest/v1/${TABLE}`,
       {
         method:'POST',
@@ -146,7 +142,11 @@ async function submitScore(name, time_ms, score) {
         body: JSON.stringify({ name, time_ms, score })
       }
     );
-  } catch(e) { console.error('Score submit error:', e); }
+    if(!res.ok){
+      const body = await res.text();
+      console.error('Submit HTTP error:', res.status, body);
+    }
+  } catch(e) { console.error('Score submit error:', e.message); }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -332,21 +332,28 @@ function drawVillage(bc){
 // INPUT
 // ─────────────────────────────────────────────────────────────────────────────
 document.addEventListener('keydown', e=>{
+  // Name entry screen — capture typing
+  if(state==='idle' && overlayContent?.type==='name'){
+    if(e.key==='Enter'){ tryStartFromName(); return; }
+    if(e.key==='Escape'){ showOverlay('home'); return; }
+    if(e.key==='Backspace'){ nameTyped=nameTyped.slice(0,-1); nameError=false; return; }
+    if(e.key.length===1 && nameTyped.length<16){ nameTyped+=e.key; nameError=false; return; }
+    return;
+  }
+
   const blocked=['ArrowLeft','ArrowRight','ArrowUp','Space'];
   if(blocked.includes(e.code) && state==='playing') e.preventDefault();
   keys[e.code]=true;
   if(e.code==='Space' && state==='playing') shootArrow();
   if(e.code==='Enter'){
-    if(state==='idle') tryStartFromName();
-    if(state==='gameover') showOverlay('idle');
+    if(state==='gameover') showOverlay('home');
     if(state==='win') showLeaderboard();
-    if(state==='leaderboard') showOverlay('idle');
+    if(state==='leaderboard') showOverlay('home');
   }
-  if(e.code==='Escape' && state==='leaderboard') showOverlay('idle');
+  if(e.code==='Escape' && state==='leaderboard') showOverlay('home');
 });
 document.addEventListener('keyup', e=>{ keys[e.code]=false; });
 
-// Canvas click — handles overlay buttons
 canvas.addEventListener('click', e=>{
   if(!overlayContent?.btn) return;
   for(const btn of overlayContent.btn){
@@ -366,20 +373,13 @@ canvas.addEventListener('mousemove', e=>{
   canvas.style.cursor=anyHover?'pointer':'none';
 });
 
-// Name input — keep canvas cursor hidden while typing
-nameInput.addEventListener('focus',()=>{ canvas.style.cursor='text'; });
-nameInput.addEventListener('blur', ()=>{ canvas.style.cursor='none'; });
-nameInput.addEventListener('keydown', e=>{
-  if(e.key==='Enter'){ e.preventDefault(); tryStartFromName(); }
-});
-
 // ─────────────────────────────────────────────────────────────────────────────
 // GAME LIFECYCLE
 // ─────────────────────────────────────────────────────────────────────────────
 function tryStartFromName(){
-  const n = nameInput.value.trim();
-  if(!n){ nameInput.style.borderBottomColor='#ff8fab'; setTimeout(()=>nameInput.style.borderBottomColor='rgba(245,230,66,0.7)',600); return; }
-  playerName = n;
+  const n=nameTyped.trim();
+  if(!n){ nameError=true; return; }
+  playerName=n;
   startGame();
 }
 
@@ -387,7 +387,6 @@ function startGame(){
   score=0; lives=3; particles=[]; timerMs=0; timerRunning=false;
   balls=spawnBalls(); resetPlayer();
   state='playing'; overlayTarget=0; overlayContent=null;
-  nameInput.style.display='none';
   canvas.style.cursor='none';
   if(frameId) cancelAnimationFrame(frameId);
   loop();
@@ -395,7 +394,6 @@ function startGame(){
 
 function spawnBalls(){
   const cfg=ballCfg(4);
-  // Timer starts HERE — first ball spawns
   timerStart=performance.now(); timerRunning=true;
   return [{x:W*0.25,y:FLOOR-cfg.r,vx:cfg.spX,vy:-cfg.bounce,size:4,wobble:0,rot:0}];
 }
@@ -421,39 +419,42 @@ function loseLife(){
 }
 
 async function winGame(){
-  // Timer stops HERE — last ball eliminated
   if(timerRunning){ timerMs=performance.now()-timerStart; timerRunning=false; }
   state='win';
   burst(W/2,H/2,'#f5e642',60);
-
-  // Submit score and fetch fresh leaderboard in parallel
   leaderboardLoading=true; leaderboardError=''; leaderboardData=[]; playerRank=-1;
   await submitScore(playerName, Math.round(timerMs), score);
-  const rows = await fetchLeaderboard();
+  const rows=await fetchLeaderboard();
   leaderboardData=rows;
-  // Find player rank
-  playerRank = rows.findIndex(r=>r.name===playerName&&r.time_ms===Math.round(timerMs))+1;
+  playerRank=rows.findIndex(r=>r.name===playerName&&r.time_ms===Math.round(timerMs))+1;
   leaderboardLoading=false;
-
   setTimeout(()=>showOverlay('win'),400);
 }
 
 function showOverlay(type){
-  if(type==='idle'){
-    nameInput.style.display='block';
-    setTimeout(()=>nameInput.focus(),100);
-  } else {
-    nameInput.style.display='none';
+  if(type==='home'){
+    state='idle';
+    if(leaderboardData.length===0&&!leaderboardLoading) loadLeaderboard();
+  }
+  if(type==='name'){
+    nameTyped=''; nameError=false; nameCursorOn=true; nameCursorTick=0;
+    state='idle';
   }
   overlayContent={type, btn:[]};
   overlayTarget=1;
-  if(type==='idle') state='idle';
 }
 
 function showLeaderboard(){
   state='leaderboard';
   overlayContent={type:'leaderboard', btn:[]};
   overlayTarget=1;
+  loadLeaderboard();
+}
+
+async function loadLeaderboard(){
+  leaderboardLoading=true; leaderboardError='';
+  const rows=await fetchLeaderboard();
+  leaderboardData=rows; leaderboardLoading=false;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -474,9 +475,14 @@ function fmtTime(ms){
 function drawOverlay(){
   if(overlayAlpha<=0.01&&overlayTarget===0) return;
   overlayAlpha+=(overlayTarget-overlayAlpha)*0.1;
+
+  // Blink cursor
+  nameCursorTick++;
+  if(nameCursorTick%36===0) nameCursorOn=!nameCursorOn;
+
   const oc=overlayContent; if(!oc) return;
 
-  // Dim
+  // Dim backdrop
   ctx.save(); ctx.globalAlpha=overlayAlpha*0.75;
   ctx.fillStyle='#040612'; ctx.fillRect(0,0,W,H); ctx.restore();
 
@@ -485,7 +491,7 @@ function drawOverlay(){
   if(oc.type==='leaderboard'){ drawLeaderboardOverlay(oc); ctx.restore(); return; }
 
   const cw=Math.min(460,W*0.6);
-  const ch=oc.type==='idle'?Math.min(400,H*0.72):Math.min(340,H*0.60);
+  const ch=Math.min(420,H*0.75);
   const ox=(W-cw)/2, oy=(H-ch)/2;
 
   // Card
@@ -493,61 +499,104 @@ function drawOverlay(){
   ctx.strokeStyle='rgba(245,230,66,0.5)'; ctx.lineWidth=1.5; rrC(ox,oy,cw,ch,14); ctx.stroke();
   ctx.strokeStyle='rgba(245,230,66,0.12)'; ctx.lineWidth=1; rrC(ox+6,oy+6,cw-12,ch-12,10); ctx.stroke();
 
-  const midX=ox+cw/2; let ty=oy+38; ctx.shadowBlur=0;
-  oc.btn=[];
+  const midX=ox+cw/2; let ty=oy+38;
+  ctx.shadowBlur=0; oc.btn=[];
 
-  if(oc.type==='idle'){
-    const ts=Math.round(cw*0.068);
+  // ── Title (shared across home + name screens) ────────────────────────────
+  if(oc.type==='home'||oc.type==='name'){
+    const ts=Math.round(cw*0.062);
     ctx.font=`${ts}px 'Press Start 2P'`; ctx.textAlign='center'; ctx.textBaseline='top';
-    ctx.fillStyle=C.text; ctx.fillText('BUBBLE',midX,ty); ty+=ts*1.8;
-    ctx.fillText('TROUBLE',midX,ty); ty+=ts*1.8;
+    ctx.fillStyle=C.text; ctx.fillText('STARRY',midX,ty); ty+=ts*1.8;
+    ctx.fillText('NIGHT',midX,ty); ty+=ts*1.8;
     ctx.fillStyle=C.star; ctx.shadowColor=C.star; ctx.shadowBlur=18;
-    ctx.fillText('REVIVE',midX,ty); ctx.shadowBlur=0; ty+=ts*2.4;
+    ctx.fillText('PANIC',midX,ty); ctx.shadowBlur=0; ty+=ts*2.4;
+  }
 
-    // Name label
-    ctx.fillStyle=C.muted; ctx.font=`${Math.round(cw*0.028)}px 'Press Start 2P'`;
-    ctx.fillText('ENTER YOUR NAME',midX,ty); ty+=Math.round(cw*0.028)*2.6;
+  // ── HOME — two stacked buttons, width driven by longest label ────────────
+  if(oc.type==='home'){
+    // Measure the wider label so both buttons are identical width
+    const btnFs=Math.round(cw*0.072);
+    ctx.font=`${btnFs}px 'Press Start 2P'`;
+    const labelPad=cw*0.14;
+    const bw=Math.min(cw*0.85, ctx.measureText('LEADERBOARD').width + labelPad);
+    const bh=Math.round(ch*0.13), gap=Math.round(ch*0.04);
+    oc.btn.push(makeBtn(midX, ty,        bw, bh, 'PLAY',        ()=>showOverlay('name')));
+    oc.btn.push(makeBtn(midX, ty+bh+gap, bw, bh, 'LEADERBOARD', showLeaderboard));
 
-    // Position the HTML input to sit here
-    const inputY=oy+ty-oy;
-    nameInput.style.top=`${oy+inputY}px`;
-    // Controls hint
-    ty+=Math.round(cw*0.028)*2.2;
-    ctx.font=`${Math.round(cw*0.022)}px 'Press Start 2P'`; ctx.fillStyle='rgba(200,185,100,0.65)';
-    ctx.fillText('← →  MOVE    ↑  JUMP    SPACE  SHOOT',midX,ty); ty+=Math.round(cw*0.022)*3.8;
+    // Controls hint at bottom
+    ctx.fillStyle='rgba(200,185,100,0.5)';
+    ctx.font=`${Math.round(cw*0.02)}px 'Press Start 2P'`;
+    ctx.textAlign='center'; ctx.textBaseline='bottom';
+    ctx.fillText('← →  MOVE    ↑  JUMP    SPACE  SHOOT', midX, oy+ch-18);
 
-    // Start button
-    oc.btn.push(makeBtn(midX,ty,cw*0.48,ch*0.13,'PLAY',tryStartFromName));
+  // ── NAME ENTRY ───────────────────────────────────────────────────────────
+  } else if(oc.type==='name'){
+    // ← Back button — top-left inside the card
+    const backLabel='← BACK';
+    const backFs=Math.round(cw*0.026);
+    const backHov=overlayContent?.btn?.find(b=>b.label===backLabel)?.hover||false;
+    ctx.font=`${backFs}px 'Press Start 2P'`;
+    ctx.fillStyle=backHov?C.star:'rgba(200,185,100,0.5)';
+    ctx.textAlign='left'; ctx.textBaseline='top';
+    ctx.fillText(backLabel, ox+18, oy+18);
+    const bkW=ctx.measureText(backLabel).width+8, bkH=backFs*1.6;
+    oc.btn.push({x:ox+14,y:oy+14,w:bkW,h:bkH,label:backLabel,action:()=>showOverlay('home'),hover:backHov});
 
+    // Prompt
+    const lfs=Math.round(cw*0.032);
+    ctx.font=`${lfs}px 'Press Start 2P'`; ctx.textAlign='center'; ctx.textBaseline='top';
+    ctx.fillStyle=C.muted; ctx.fillText('ENTER YOUR NAME',midX,ty); ty+=lfs*2.8;
+
+    // Text field box
+    const fw=cw*0.75, fh=Math.round(ch*0.11);
+    const fx=midX-fw/2, fy=ty;
+    const fieldBorderCol=nameError?'rgba(255,143,171,0.8)':'rgba(245,230,66,0.45)';
+    ctx.fillStyle='rgba(255,255,255,0.04)'; rrC(fx,fy,fw,fh,6); ctx.fill();
+    ctx.strokeStyle=fieldBorderCol; ctx.lineWidth=1.5; rrC(fx,fy,fw,fh,6); ctx.stroke();
+
+    // Typed text + blinking cursor
+    const displayText = nameTyped + (nameCursorOn ? '|' : ' ');
+    ctx.fillStyle = nameError ? '#ff8fab' : (nameTyped==='' ? 'rgba(245,230,66,0.28)' : C.text);
+    ctx.font=`${Math.round(fh*0.42)}px 'Press Start 2P'`;
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText(nameTyped===''&&!nameCursorOn?'YOUR NAME':displayText, midX, fy+fh/2);
+    ty+=fh+Math.round(ch*0.04);
+
+    // Error hint
+    if(nameError){
+      ctx.fillStyle='#ff8fab'; ctx.font=`${Math.round(lfs*0.7)}px 'Press Start 2P'`;
+      ctx.fillText('name cannot be empty',midX,ty); ty+=Math.round(lfs*1.6);
+    } else { ty+=Math.round(lfs*0.6); }
+
+    // START button — same width measurement approach
+    ctx.font=`${Math.round(cw*0.072)}px 'Press Start 2P'`;
+    const startW=Math.min(cw*0.85, ctx.measureText('LEADERBOARD').width+cw*0.14);
+    oc.btn.push(makeBtn(midX, ty, startW, Math.round(ch*0.13), 'START', tryStartFromName));
+
+  // ── WIN ──────────────────────────────────────────────────────────────────
   } else if(oc.type==='win'){
     const ts=Math.round(cw*0.08);
     ctx.font=`${ts}px 'Press Start 2P'`; ctx.textAlign='center'; ctx.textBaseline='top';
     ctx.fillStyle='#f5e642'; ctx.shadowColor='#f5e642'; ctx.shadowBlur=24;
     ctx.fillText('CLEARED!',midX,ty); ctx.shadowBlur=0; ty+=ts*2.2;
-
-    // Time — primary stat
     const tf=Math.round(cw*0.052);
     ctx.fillStyle=C.text; ctx.font=`${tf}px 'Press Start 2P'`;
     ctx.fillText(fmtTime(timerMs),midX,ty); ty+=tf*1.6;
     ctx.fillStyle=C.muted; ctx.font=`300 ${Math.round(cw*0.036)}px 'DM Sans'`;
     ctx.fillText('completion time',midX,ty); ty+=Math.round(cw*0.036)*2.2;
-
-    // Rank badge if in top 10
-    if(!leaderboardLoading && playerRank>0 && playerRank<=10){
-      const badge=`#${playerRank} on the leaderboard!`;
+    if(!leaderboardLoading&&playerRank>0&&playerRank<=10){
       ctx.fillStyle='#f5e642'; ctx.shadowColor='#f5e642'; ctx.shadowBlur=10;
       ctx.font=`${Math.round(cw*0.032)}px 'Press Start 2P'`;
-      ctx.fillText(badge,midX,ty); ctx.shadowBlur=0; ty+=Math.round(cw*0.032)*2.6;
+      ctx.fillText(`#${playerRank} on the leaderboard!`,midX,ty); ctx.shadowBlur=0; ty+=Math.round(cw*0.032)*2.6;
     } else if(leaderboardLoading){
       ctx.fillStyle=C.muted; ctx.font=`300 ${Math.round(cw*0.034)}px 'DM Sans'`;
       ctx.fillText('saving score…',midX,ty); ty+=Math.round(cw*0.034)*2.4;
     } else { ty+=Math.round(cw*0.034)*1.2; }
+    const bw=cw*0.44, bh=ch*0.12;
+    oc.btn.push(makeBtn(midX-bw/2-6, ty, bw, bh, 'LEADERBOARD', showLeaderboard));
+    oc.btn.push(makeBtn(midX+6,       ty, bw, bh, 'PLAY AGAIN',  ()=>showOverlay('home')));
 
-    // Two buttons
-    const bh=ch*0.12, bw=cw*0.42;
-    oc.btn.push(makeBtn(midX-bw/2-6,ty,bw,'LEADERBOARD',showLeaderboard));
-    oc.btn.push(makeBtn(midX+6,ty,bw,'PLAY AGAIN',()=>showOverlay('idle')));
-
+  // ── GAME OVER ─────────────────────────────────────────────────────────────
   } else if(oc.type==='gameover'){
     const ts=Math.round(cw*0.074);
     ctx.font=`${ts}px 'Press Start 2P'`; ctx.textAlign='center'; ctx.textBaseline='top';
@@ -555,7 +604,7 @@ function drawOverlay(){
     ctx.fillText('GAME OVER',midX,ty); ctx.shadowBlur=0; ty+=ts*2.4;
     ctx.fillStyle=C.star; ctx.font=`${Math.round(cw*0.048)}px 'Press Start 2P'`;
     ctx.fillText(String(score).padStart(6,'0'),midX,ty); ty+=Math.round(cw*0.048)*3.2;
-    oc.btn.push(makeBtn(midX,ty,cw*0.48,ch*0.13,'TRY AGAIN',()=>showOverlay('idle')));
+    oc.btn.push(makeBtn(midX, ty, cw*0.55, ch*0.13, 'TRY AGAIN', ()=>showOverlay('home')));
   }
 
   ctx.restore();
@@ -586,94 +635,134 @@ function makeBtn(x,y,w,h,label,action){
 // LEADERBOARD OVERLAY
 // ─────────────────────────────────────────────────────────────────────────────
 function drawLeaderboardOverlay(oc){
-  const cw=Math.min(520,W*0.72), ch=Math.min(520,H*0.82);
+  const cw=Math.min(540,W*0.75), ch=Math.min(H*0.88,620);
   const ox=(W-cw)/2, oy=(H-ch)/2;
+  const midX=ox+cw/2;
 
+  // Card
   ctx.fillStyle='rgba(6,10,45,0.98)'; rrC(ox,oy,cw,ch,16); ctx.fill();
   ctx.strokeStyle='rgba(245,230,66,0.5)'; ctx.lineWidth=1.5; rrC(ox,oy,cw,ch,16); ctx.stroke();
-  ctx.strokeStyle='rgba(245,230,66,0.1)'; ctx.lineWidth=1; rrC(ox+6,oy+6,cw-12,ch-12,10); ctx.stroke();
+  ctx.strokeStyle='rgba(245,230,66,0.1)';  ctx.lineWidth=1; rrC(ox+6,oy+6,cw-12,ch-12,10); ctx.stroke();
 
-  const midX=ox+cw/2;
-  let ty=oy+32;
+  // ← Back — top left inside card
+  const backLabel='← BACK';
+  const backFs=Math.round(cw*0.024);
+  const backHov=oc.btn?.find(b=>b.label===backLabel)?.hover||false;
+  ctx.font=`${backFs}px 'Press Start 2P'`;
+  ctx.fillStyle=backHov?C.star:'rgba(200,185,100,0.5)';
+  ctx.textAlign='left'; ctx.textBaseline='top';
+  ctx.fillText(backLabel, ox+16, oy+16);
+  const bkW=ctx.measureText(backLabel).width+8;
+  oc.btn=[{x:ox+12,y:oy+12,w:bkW,h:backFs*1.8,label:backLabel,
+           action:()=>showOverlay('home'),hover:backHov}];
 
   // Title
-  const ts=Math.round(cw*0.055);
+  let ty=oy+28;
+  const ts=Math.round(cw*0.05);
   ctx.font=`${ts}px 'Press Start 2P'`; ctx.textAlign='center'; ctx.textBaseline='top';
-  ctx.fillStyle=C.star; ctx.shadowColor=C.star; ctx.shadowBlur=14;
-  ctx.fillText('LEADERBOARD',midX,ty); ctx.shadowBlur=0; ty+=ts*1.8;
+  ctx.fillStyle=C.star; ctx.shadowColor=C.star; ctx.shadowBlur=12;
+  ctx.fillText('LEADERBOARD',midX,ty); ctx.shadowBlur=0; ty+=ts*1.7;
 
-  // Subtitle
-  ctx.fillStyle=C.muted; ctx.font=`300 ${Math.round(cw*0.032)}px 'DM Sans'`;
-  ctx.fillText('fastest level 1 completion',midX,ty); ty+=Math.round(cw*0.032)*2.2;
+  ctx.fillStyle=C.muted; ctx.font=`300 ${Math.round(cw*0.028)}px 'DM Sans'`;
+  ctx.fillText('fastest completion · starry night panic',midX,ty);
+  ty+=Math.round(cw*0.028)*1.8+6;
 
+  // Thin divider
+  ctx.strokeStyle='rgba(245,230,66,0.18)'; ctx.lineWidth=1;
+  ctx.beginPath(); ctx.moveTo(ox+16,ty); ctx.lineTo(ox+cw-16,ty); ctx.stroke();
+  ty+=8;
+
+  // Empty / loading states
   if(leaderboardLoading){
-    ctx.fillStyle=C.muted; ctx.font=`300 ${Math.round(cw*0.038)}px 'DM Sans'`;
-    ctx.fillText('loading…',midX,ty+40);
-  } else if(!apiConfigured()){
-    ctx.fillStyle='rgba(255,143,171,0.8)'; ctx.font=`${Math.round(cw*0.026)}px 'Press Start 2P'`;
-    ctx.fillText('SUPABASE NOT CONFIGURED',midX,ty+30);
-    ctx.fillStyle=C.muted; ctx.font=`300 ${Math.round(cw*0.032)}px 'DM Sans'`;
-    ctx.fillText('add your URL + key to the top of the file',midX,ty+72);
-  } else if(leaderboardData.length===0){
-    ctx.fillStyle=C.muted; ctx.font=`300 ${Math.round(cw*0.038)}px 'DM Sans'`;
-    ctx.fillText('no scores yet — be the first!',midX,ty+40);
-  } else {
-    // Table header
-    const rowH=Math.round((ch-ty-oy-80)/10.5);
-    const colRank=ox+cw*0.08, colName=ox+cw*0.2, colTime=ox+cw*0.63, colDate=ox+cw*0.83;
-    ctx.fillStyle='rgba(245,230,66,0.4)'; ctx.font=`${Math.round(rowH*0.38)}px 'Press Start 2P'`;
-    ctx.textAlign='left'; ctx.textBaseline='middle';
-    ctx.fillText('#',colRank,ty); ctx.fillText('NAME',colName,ty);
-    ctx.textAlign='right'; ctx.fillText('TIME',colTime,ty);
-    ctx.textAlign='center'; ctx.fillText('DATE',colDate,ty);
-    ty+=rowH*0.9;
-
-    // Divider
-    ctx.strokeStyle='rgba(245,230,66,0.2)'; ctx.lineWidth=1;
-    ctx.beginPath();ctx.moveTo(ox+16,ty);ctx.lineTo(ox+cw-16,ty);ctx.stroke();
-    ty+=rowH*0.3;
-
-    // Rows
-    for(let i=0;i<leaderboardData.length;i++){
-      const row=leaderboardData[i];
-      const isPlayer=playerRank>0&&i===playerRank-1;
-      const rowY=ty+i*rowH;
-
-      // Highlight current player's row
-      if(isPlayer){
-        ctx.fillStyle='rgba(245,230,66,0.08)';
-        rrC(ox+8,rowY-rowH*0.35,cw-16,rowH*0.85,4); ctx.fill();
-        ctx.strokeStyle='rgba(245,230,66,0.3)'; ctx.lineWidth=1;
-        rrC(ox+8,rowY-rowH*0.35,cw-16,rowH*0.85,4); ctx.stroke();
-      }
-
-      // Rank colour
-      const rankCol=i===0?'#f5e642':i===1?'#c0c0c0':i===2?'#cd7f32':C.text;
-      const fs=Math.round(rowH*0.38);
-      ctx.font=`${fs}px 'Press Start 2P'`;
-
-      // Rank
-      ctx.fillStyle=rankCol; ctx.textAlign='left'; ctx.textBaseline='middle';
-      ctx.fillText(i+1,colRank,rowY);
-      // Name (truncate)
-      const nm=row.name.length>12?row.name.slice(0,11)+'…':row.name;
-      ctx.fillStyle=isPlayer?C.star:C.text; ctx.fillText(nm,colName,rowY);
-      // Time
-      ctx.textAlign='right'; ctx.fillStyle=isPlayer?C.star:C.text;
-      ctx.fillText(fmtTime(row.time_ms),colTime,rowY);
-      // Date
-      const d=new Date(row.created_at);
-      const ds=`${d.getMonth()+1}/${d.getDate()}`;
-      ctx.textAlign='center'; ctx.fillStyle=C.muted;
-      ctx.font=`300 ${Math.round(fs*0.9)}px 'DM Sans'`;
-      ctx.fillText(ds,colDate,rowY);
-    }
+    ctx.fillStyle=C.muted; ctx.font=`300 ${Math.round(cw*0.036)}px 'DM Sans'`;
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText('loading…', midX, oy+ch*0.58); return;
+  }
+  if(!apiConfigured()){
+    ctx.fillStyle='rgba(255,143,171,0.8)'; ctx.font=`${Math.round(cw*0.022)}px 'Press Start 2P'`;
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText('SUPABASE NOT CONFIGURED', midX, oy+ch*0.55); return;
+  }
+  if(leaderboardData.length===0){
+    ctx.fillStyle=C.muted; ctx.font=`300 ${Math.round(cw*0.036)}px 'DM Sans'`;
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText('no scores yet — be the first!', midX, oy+ch*0.58); return;
   }
 
-  // Back button
-  oc.btn=[];
-  const bty=oy+ch-52, bw=cw*0.4, bh=36;
-  oc.btn.push(makeBtn(midX,bty,bw,bh,'BACK',()=>showOverlay('idle')));
+  // ── Table ──────────────────────────────────────────────────────────────────
+  const tableTop    = ty;
+  const tableBottom = oy + ch - 16;
+  const tableH      = tableBottom - tableTop;
+  const rowCount    = leaderboardData.length;           // up to 10
+  const headerH     = Math.round(tableH * 0.11);
+  const rowH        = Math.floor((tableH - headerH - 6) / rowCount);
+
+  const colRank = ox + cw*0.06;
+  const colName = ox + cw*0.17;
+  const colTime = ox + cw*0.70;
+  const colDate = ox + cw*0.88;
+
+  // Header labels
+  const hfs=Math.max(8, Math.round(headerH*0.42));
+  ctx.font=`${hfs}px 'Press Start 2P'`;
+  ctx.fillStyle='rgba(245,230,66,0.45)';
+  ctx.textAlign='left';   ctx.textBaseline='middle';
+  ctx.fillText('#',    colRank, tableTop+headerH/2);
+  ctx.fillText('NAME', colName, tableTop+headerH/2);
+  ctx.textAlign='right';
+  ctx.fillText('TIME', colTime, tableTop+headerH/2);
+  ctx.textAlign='center'; ctx.fillStyle='rgba(245,230,66,0.3)';
+  ctx.fillText('DATE', colDate, tableTop+headerH/2);
+
+  ty=tableTop+headerH+2;
+  ctx.strokeStyle='rgba(245,230,66,0.12)'; ctx.lineWidth=1;
+  ctx.beginPath(); ctx.moveTo(ox+16,ty); ctx.lineTo(ox+cw-16,ty); ctx.stroke();
+  ty+=4;
+
+  // Clip rows to table area so nothing escapes
+  ctx.save();
+  ctx.beginPath(); ctx.rect(ox+4, ty, cw-8, tableBottom-ty); ctx.clip();
+
+  for(let i=0;i<rowCount;i++){
+    const row=leaderboardData[i];
+    const isPlayer=playerRank>0&&i===playerRank-1;
+    const rowTop=ty+i*rowH;
+    const rowMid=rowTop+rowH/2;
+
+    // Stripe / highlight
+    if(isPlayer){
+      ctx.fillStyle='rgba(245,230,66,0.07)';
+      ctx.fillRect(ox+8,rowTop,cw-16,rowH);
+      ctx.strokeStyle='rgba(245,230,66,0.22)'; ctx.lineWidth=1;
+      ctx.strokeRect(ox+8,rowTop,cw-16,rowH);
+    } else if(i%2===0){
+      ctx.fillStyle='rgba(255,255,255,0.015)';
+      ctx.fillRect(ox+8,rowTop,cw-16,rowH);
+    }
+
+    const rankCol=i===0?'#f5e642':i===1?'#d0d0d0':i===2?'#cd7f32':C.text;
+    const rfs=Math.max(7, Math.round(rowH*0.38));
+    ctx.font=`${rfs}px 'Press Start 2P'`;
+    ctx.textBaseline='middle';
+
+    ctx.fillStyle=rankCol;       ctx.textAlign='left';
+    ctx.fillText(i+1, colRank, rowMid);
+
+    const nm=row.name.length>11?row.name.slice(0,10)+'…':row.name;
+    ctx.fillStyle=isPlayer?C.star:C.text;
+    ctx.fillText(nm, colName, rowMid);
+
+    ctx.textAlign='right';
+    ctx.fillStyle=isPlayer?C.star:C.text;
+    ctx.fillText(fmtTime(row.time_ms), colTime, rowMid);
+
+    const d=new Date(row.created_at);
+    ctx.textAlign='center'; ctx.fillStyle=C.muted;
+    ctx.font=`300 ${Math.round(rfs*0.88)}px 'DM Sans'`;
+    ctx.fillText(`${d.getMonth()+1}/${d.getDate()}`, colDate, rowMid);
+  }
+
+  ctx.restore();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -961,7 +1050,7 @@ function rrC(x,y,w,h,r){
 function loop(){update();draw();frameId=requestAnimationFrame(loop);}
 
 buildBackground();
-showOverlay('idle');
+showOverlay('home');
 loop();
 </script>
 </body>
